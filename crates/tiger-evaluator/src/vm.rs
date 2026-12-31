@@ -617,17 +617,25 @@ impl Evaluator {
         let mut scope_mark = 0usize;
         let mut iter_mark = 0usize;
         let mut pc = 0usize;
-        // The limit is read once, because it cannot change while a chunk runs and
-        // this test is on every instruction.
+        // The limit and cancel switch are read once per frame entry because neither
+        // can change while a chunk runs and this test is on every instruction.
         let limit = if self.max_steps == 0 { u64::MAX } else { self.max_steps };
+        let cancel = self.cancel_flag.clone();
+        let check_budget = limit != u64::MAX || cancel.is_some();
         loop {
-            // The step counter exists only to enforce `max_steps`, so a run with no
-            // limit skips the accounting entirely: nothing else reads it, and a
-            // counted-but-unread field would be a store on every instruction.
-            if limit != u64::MAX {
-                self.steps += 1;
-                if self.steps > limit {
-                    return Err(crate::fatal(&chunk.base(pc), "execution step limit exceeded".to_string()));
+            // Skip step accounting and cancellation polling when neither limit is
+            // configured, keeping the common unlimited path down to one branch.
+            if check_budget {
+                if limit != u64::MAX {
+                    self.steps += 1;
+                    if self.steps > limit {
+                        return Err(crate::fatal(&chunk.base(pc), "execution step limit exceeded".to_string()));
+                    }
+                }
+                if let Some(flag) = &cancel {
+                    if flag.is_cancelled() {
+                        return Err(crate::fatal(&chunk.base(pc), "execution interrupted".to_string()));
+                    }
                 }
             }
             let instr = chunk.at(pc);

@@ -2,7 +2,9 @@
 
 Tiger is a dynamically typed language implemented in Rust. It uses Python-like expressions, explicit brace-delimited lexical scopes, and mandatory semicolons on simple statements. Source files use `.tg`.
 
-The project includes a position-aware lexer, Pratt parser, typed AST, tree-walking interpreter, native CLI, standalone executable builder, browser playground, and WASI entry point. The workspace has one third-party dependency (`regex`, used by the native and WASI `regex` module).
+The project includes a position-aware lexer, Pratt parser, typed AST, tree-walking interpreter, bytecode engine, Rust embedding API, native CLI, standalone executable builder, browser playground, and WASI entry point. The workspace has one third-party dependency (`regex`, used by the native and WASI `regex` module).
+
+To embed Tiger in a Rust application with persistent state, host functions/modules, script entry-point calls, and cancellation, use `tiger_evaluator::Embedder`; see [Embedding Tiger in Rust](docs/embedding.md).
 
 ## Native CLI
 

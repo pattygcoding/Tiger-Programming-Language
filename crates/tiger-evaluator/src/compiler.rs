@@ -6,6 +6,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use tiger_ast::{Base, Block, ClassDecl, ComprehensionBody, ComprehensionClause, Expr, FunctionDecl, LiteralValue, Stmt};
 use tiger_object::bytecode::{
@@ -130,6 +131,29 @@ type Compiled = Result<(), Unsupported>;
 /// Compiles a whole program, or reports that it uses an unsupported construct.
 pub(crate) fn compile(statements: &Block, source: &str) -> Result<Rc<Chunk>, Unsupported> {
     chunk_of(statements, Rc::from(source), &[], None, false)
+}
+
+/// Compiles top-level statements intended to run in a persistent global scope.
+///
+/// The root scope is marked unstable so every top-level declaration binds by name
+/// directly into the shared global environment instead of a transient flat slot,
+/// while nested functions and inner blocks keep flat locals and slot indexing.
+pub(crate) fn compile_persistent(statements: &Block, source: &str) -> Result<Rc<Chunk>, Unsupported> {
+    let source: Rc<str> = Rc::from(source);
+    let base = statements.first().map(Stmt::base).cloned().unwrap_or(Base { line: 1, column: 1, source: source.clone() });
+    let mut compiler = Compiler::new(source, &[], None, false, captured_by_nesting(statements));
+    compiler.scopes[0].stable = false;
+    compiler.block(statements)?;
+    compiler.emit(Instr::Null, &base);
+    compiler.emit(Instr::Return, &base);
+    Ok(compiler.finish())
+}
+
+/// Generates a unique sequence number for hidden named-import module bindings so
+/// separate persistent loads in the same global environment never collide.
+fn next_import_id() -> u64 {
+    static NEXT_IMPORT_ID: AtomicU64 = AtomicU64::new(0);
+    NEXT_IMPORT_ID.fetch_add(1, Ordering::Relaxed)
 }
 
 /// Compiles a block into a chunk that ends by returning the block's value.
@@ -1169,7 +1193,7 @@ impl Compiler {
                 } else {
                     // A named import lands the module in a name no source can spell,
                     // reads each member from it, and declares the name it asked for.
-                    let hidden_name = format!("\u{0}import {} at {}", path, self.here());
+                    let hidden_name = format!("\u{0}import {} #{}", path, next_import_id());
                     self.record(&hidden_name);
                     let hidden = self.name(&hidden_name);
                     let path = self.name(path);

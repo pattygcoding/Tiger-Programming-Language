@@ -18,10 +18,90 @@ mod rcstr;
 pub use rcstr::RcStr;
 
 /// One evaluated keyword argument, in call order.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct Keyword {
     pub name: String,
     pub value: Value,
+}
+
+impl Keyword {
+    /// Builds one keyword argument from a parameter name and value.
+    pub fn new(name: impl Into<String>, value: impl Into<Value>) -> Keyword {
+        Keyword { name: name.into(), value: value.into() }
+    }
+}
+
+/// A builder for a list of keyword arguments passed from Rust host code.
+#[derive(Clone, Debug, Default)]
+pub struct Keywords(Vec<Keyword>);
+
+impl Keywords {
+    pub fn new() -> Keywords {
+        Keywords(Vec::new())
+    }
+
+    /// Appends one keyword argument in place.
+    pub fn push(&mut self, name: impl Into<String>, value: impl Into<Value>) -> &mut Self {
+        self.0.push(Keyword::new(name, value));
+        self
+    }
+
+    /// Appends one keyword argument and returns the builder for chaining.
+    pub fn with(mut self, name: impl Into<String>, value: impl Into<Value>) -> Self {
+        self.push(name, value);
+        self
+    }
+
+    pub fn as_slice(&self) -> &[Keyword] {
+        &self.0
+    }
+
+    pub fn into_vec(self) -> Vec<Keyword> {
+        self.0
+    }
+
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+impl std::ops::Deref for Keywords {
+    type Target = [Keyword];
+
+    fn deref(&self) -> &[Keyword] {
+        &self.0
+    }
+}
+
+impl AsRef<[Keyword]> for Keywords {
+    fn as_ref(&self) -> &[Keyword] {
+        &self.0
+    }
+}
+
+impl From<Keywords> for Vec<Keyword> {
+    fn from(keywords: Keywords) -> Vec<Keyword> {
+        keywords.0
+    }
+}
+
+impl<K: Into<String>, V: Into<Value>> FromIterator<(K, V)> for Keywords {
+    fn from_iter<T: IntoIterator<Item = (K, V)>>(iter: T) -> Keywords {
+        Keywords(iter.into_iter().map(|(name, value)| Keyword::new(name, value)).collect())
+    }
+}
+
+/// Builds a keyword argument vector from an iterator of `(name, value)` pairs.
+pub fn keywords<K, V>(pairs: impl IntoIterator<Item = (K, V)>) -> Vec<Keyword>
+where
+    K: Into<String>,
+    V: Into<Value>,
+{
+    pairs.into_iter().map(|(name, value)| Keyword::new(name, value)).collect()
 }
 
 /// A runtime value.
@@ -78,6 +158,22 @@ impl Value {
         }
     }
 
+    pub fn null() -> Value {
+        Value::Null
+    }
+
+    pub fn bool(flag: bool) -> Value {
+        Value::Bool(flag)
+    }
+
+    pub fn int(value: i64) -> Value {
+        Value::Number(value as f64)
+    }
+
+    pub fn float(value: f64) -> Value {
+        Value::Number(value)
+    }
+
     pub fn string(text: &str) -> Value {
         Value::String(RcStr::new(text))
     }
@@ -96,6 +192,114 @@ impl Value {
             set.add(element)?;
         }
         Ok(Value::Set(Rc::new(RefCell::new(set))))
+    }
+
+    /// Builds a dictionary from `(key, value)` pairs, rejecting unhashable or non-finite keys.
+    pub fn dict(entries: impl IntoIterator<Item = (Value, Value)>) -> Result<Value, String> {
+        let mut dict = Dict::default();
+        for (key, value) in entries {
+            dict.set(key, value)?;
+        }
+        Ok(Value::Dict(Rc::new(RefCell::new(dict))))
+    }
+
+    /// Builds a dictionary with string keys; string keys are always valid so this cannot fail.
+    pub fn string_dict<K, V>(entries: impl IntoIterator<Item = (K, V)>) -> Value
+    where
+        K: AsRef<str>,
+        V: Into<Value>,
+    {
+        let mut dict = Dict::default();
+        for (key, value) in entries {
+            // String keys are always hashable scalars, so `Dict::set` cannot fail here.
+            let _ = dict.set(Value::string(key.as_ref()), value.into());
+        }
+        Value::Dict(Rc::new(RefCell::new(dict)))
+    }
+
+    /// Whether this value is `null`.
+    pub fn is_null(&self) -> bool {
+        matches!(self, Value::Null)
+    }
+
+    /// The boolean payload, or `None` for any other variant.
+    pub fn as_bool(&self) -> Option<bool> {
+        match self {
+            Value::Bool(flag) => Some(*flag),
+            _ => None,
+        }
+    }
+
+    /// The floating-point number payload, or `None` for any other variant.
+    pub fn as_f64(&self) -> Option<f64> {
+        match self {
+            Value::Number(number) => Some(*number),
+            _ => None,
+        }
+    }
+
+    /// The integer payload when this value is a finite, whole number in `i64` range.
+    pub fn as_i64(&self) -> Option<i64> {
+        match self {
+            // `i64::MAX as f64` rounds up to 2^63 (`9_223_372_036_854_775_808.0`), so
+            // strict `<` excludes values that would saturate on cast.
+            Value::Number(number)
+                if number.is_finite() && number.fract() == 0.0 && *number >= (i64::MIN as f64) && *number < 9_223_372_036_854_775_808.0 =>
+            {
+                Some(*number as i64)
+            }
+            _ => None,
+        }
+    }
+
+    /// The string slice, or `None` for any other variant.
+    pub fn as_str(&self) -> Option<&str> {
+        match self {
+            Value::String(text) => Some(text),
+            _ => None,
+        }
+    }
+
+    /// A cloned snapshot of the list's elements, or `None` for any other variant.
+    pub fn as_list(&self) -> Option<Vec<Value>> {
+        match self {
+            Value::List(elements) => Some(elements.borrow().clone()),
+            _ => None,
+        }
+    }
+
+    /// The shared backing list storage, or `None` for any other variant.
+    pub fn as_list_ref(&self) -> Option<&Rc<RefCell<Vec<Value>>>> {
+        match self {
+            Value::List(elements) => Some(elements),
+            _ => None,
+        }
+    }
+
+    /// A cloned snapshot of the dictionary's `(key, value)` pairs in insertion order,
+    /// or `None` for any other variant.
+    pub fn as_dict(&self) -> Option<Vec<(Value, Value)>> {
+        match self {
+            Value::Dict(dict) => Some(dict.borrow().entries.clone()),
+            _ => None,
+        }
+    }
+
+    /// The shared backing dictionary storage, or `None` for any other variant.
+    pub fn as_dict_ref(&self) -> Option<&Rc<RefCell<Dict>>> {
+        match self {
+            Value::Dict(dict) => Some(dict),
+            _ => None,
+        }
+    }
+
+    /// Reads one string-keyed entry from a dictionary, or `None` when not a dictionary
+    /// or when the key is absent.
+    pub fn dict_get(&self, key: &str) -> Option<Value> {
+        match self {
+            Value::Dict(dict) => dict.borrow().get(&Value::string(key)).ok().flatten(),
+            _ => None,
+        }
     }
 
     /// A fresh lazy iterator with the given state.
@@ -118,6 +322,66 @@ impl Value {
             Value::List(elements) => Some(elements.borrow().clone()),
             Value::Tuple(elements) => Some(elements.to_vec()),
             _ => None,
+        }
+    }
+}
+
+impl From<bool> for Value {
+    fn from(flag: bool) -> Value {
+        Value::Bool(flag)
+    }
+}
+
+impl From<i32> for Value {
+    fn from(value: i32) -> Value {
+        Value::Number(f64::from(value))
+    }
+}
+
+impl From<i64> for Value {
+    fn from(value: i64) -> Value {
+        Value::Number(value as f64)
+    }
+}
+
+impl From<f64> for Value {
+    fn from(value: f64) -> Value {
+        Value::Number(value)
+    }
+}
+
+impl From<&str> for Value {
+    fn from(text: &str) -> Value {
+        Value::string(text)
+    }
+}
+
+impl From<String> for Value {
+    fn from(text: String) -> Value {
+        Value::string(&text)
+    }
+}
+
+impl From<Vec<Value>> for Value {
+    fn from(elements: Vec<Value>) -> Value {
+        Value::list(elements)
+    }
+}
+
+impl<T: Into<Value>> From<Option<T>> for Value {
+    fn from(value: Option<T>) -> Value {
+        match value {
+            Some(inner) => inner.into(),
+            None => Value::Null,
+        }
+    }
+}
+
+impl std::fmt::Debug for Value {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Value::String(text) => write!(f, "Value({:?})", &**text),
+            _ => write!(f, "Value({})", format(self)),
         }
     }
 }
@@ -1711,5 +1975,58 @@ mod tests {
         let scope = Environment::new(None);
         define(&scope, "k", number(1.0), true).expect("define");
         assert!(assign(&scope, "k", number(2.0)).is_err());
+    }
+
+    #[test]
+    fn host_marshalling_constructors_and_accessors_round_trip() {
+        assert!(Value::null().is_null());
+        assert!(!Value::bool(false).is_null());
+        assert_eq!(Value::bool(true).as_bool(), Some(true));
+        assert_eq!(Value::int(42).as_i64(), Some(42));
+        assert_eq!(Value::int(-7).as_f64(), Some(-7.0));
+        assert_eq!(Value::float(2.5).as_f64(), Some(2.5));
+        assert_eq!(Value::float(2.5).as_i64(), None);
+        assert_eq!(Value::float(f64::NAN).as_i64(), None);
+        assert_eq!(Value::float(f64::INFINITY).as_i64(), None);
+        assert_eq!(Value::float(9_223_372_036_854_775_808.0).as_i64(), None);
+        assert_eq!(Value::string("A1").as_str(), Some("A1"));
+        assert_eq!(Value::string("A1").as_i64(), None);
+
+        let list = Value::from(vec![Value::from(1i32), Value::from("two"), Value::from(true), Value::from(None::<i32>)]);
+        let items = list.as_list().expect("list");
+        assert_eq!(items.len(), 4);
+        assert_eq!(items[0].as_i64(), Some(1));
+        assert_eq!(items[1].as_str(), Some("two"));
+        assert_eq!(items[2].as_bool(), Some(true));
+        assert!(items[3].is_null());
+        assert!(list.as_list_ref().is_some());
+
+        let dict = Value::string_dict([("sheet", Value::from("Q1")), ("row", Value::from(3i64))]);
+        assert_eq!(dict.dict_get("sheet").and_then(|value| value.as_str().map(str::to_string)).as_deref(), Some("Q1"));
+        assert_eq!(dict.dict_get("row").and_then(|value| value.as_i64()), Some(3));
+        assert!(dict.dict_get("missing").is_none());
+        assert_eq!(dict.as_dict().expect("dict").len(), 2);
+        assert!(dict.as_dict_ref().is_some());
+        assert!(Value::int(1).dict_get("a").is_none());
+
+        let keyed = Value::dict([(Value::int(1), Value::string("one"))]).expect("valid dict");
+        assert_eq!(keyed.as_dict().expect("dict").len(), 1);
+        assert!(Value::dict([(Value::list(Vec::new()), Value::int(1))]).is_err());
+        assert!(Value::dict([(Value::float(f64::NAN), Value::int(1))]).is_err());
+
+        let built = Keywords::new().with("sheet", "Summary").with("force", true);
+        assert_eq!(built.len(), 2);
+        assert!(!built.is_empty());
+        assert_eq!(built[0].name, "sheet");
+        assert_eq!(built[0].value.as_str(), Some("Summary"));
+        assert_eq!(built[1].name, "force");
+        assert_eq!(built[1].value.as_bool(), Some(true));
+
+        let slice = keywords([("limit", Value::int(10)), ("label", Value::string("top"))]);
+        assert_eq!(slice.len(), 2);
+        assert_eq!(slice[0].name, "limit");
+        assert_eq!(slice[0].value.as_i64(), Some(10));
+        assert_eq!(slice[1].name, "label");
+        assert_eq!(slice[1].value.as_str(), Some("top"));
     }
 }

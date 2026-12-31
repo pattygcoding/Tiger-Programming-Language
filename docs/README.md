@@ -31,7 +31,8 @@ Begin with [Getting Started](getting-started.md), then follow the lessons below 
 - [Runtime and Errors](runtime-and-errors.md): diagnostics, evaluation limits, and unsupported features.
 - [Performance](performance.md): the two engines, what the compiler recognizes, what a site learns about its operands as the program runs, how to measure a change, and the measured flamegraph of a run ([`flamegraph.svg`](flamegraph.svg)).
 - [Room for Improvement](room-for-improvement.md): known gaps between Tiger and general-purpose languages, with workarounds and suggested directions.
-- [Running and Building](running-and-building.md): CLI, standalone executables, browser Wasm, WASI, and embedding.
+- [Embedding Tiger in Rust](embedding.md): `Embedder`, persistent environments, host values/functions/modules, calling Tiger functions from Rust, value marshalling, and cancellation.
+- [Running and Building](running-and-building.md): CLI, standalone executables, browser Wasm, WASI, and one-shot execution.
 
 ## Work Through an Example
 

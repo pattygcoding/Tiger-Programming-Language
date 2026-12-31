@@ -11,12 +11,13 @@ use std::rc::Rc;
 use tiger_ast::{Base, Block, ComprehensionBody, ComprehensionClause, Expr, Stmt};
 use tiger_object as object;
 use tiger_object::bytecode::{CallLayout, GenProto};
-use tiger_object::{Env, Keyword, Module, RuntimeError, Value};
+use tiger_object::{Env, Module, RuntimeError};
 
 mod algo;
 mod apimod;
 mod builtins;
 mod compiler;
+pub mod embed;
 mod files;
 mod methods;
 mod modules;
@@ -39,11 +40,13 @@ mod vm;
 
 use crate::vm::native_call;
 
+pub use embed::{host_function, CancelFlag, Embedder, ScriptError};
 pub use files::{parse_file_mode, FileMode, FileSystem, MemoryFileSystem, OsFileSystem};
 pub use modules::{
     algo_module, api_module, json_module, math_module, random_module, regex_module, secrets_module, sys_module, time_module, BundleLoader,
     FileLoader, ModuleLoader,
 };
+pub use tiger_object::{keywords, Keyword, Keywords, Value};
 
 /// How a program finished: the status `sys.exit` chose, and the message a
 /// non-integer argument asked the host to print.
@@ -97,6 +100,8 @@ type Eval = Result<Value, Signal>;
 
 /// Classifies a diagnostic once, where it is raised.
 const ERROR_KINDS: &[(&str, &str)] = &[
+    ("execution interrupted", "interrupted"),
+    ("execution step limit exceeded", "step limit"),
     ("assertion failed", "assertion failed"),
     ("division by zero", "zero division"),
     ("domain error", "math domain"),
@@ -284,6 +289,8 @@ pub struct Evaluator {
     pub engine: Engine,
     /// `None` means the operating system's filesystem, as in Go.
     pub filesystem: Option<Box<dyn FileSystem>>,
+    cancel_flag: Option<CancelFlag>,
+    host_modules: HashMap<String, Rc<Module>>,
     modules: HashMap<String, Rc<Module>>,
     loading: Vec<String>,
     import_depth: usize,
@@ -316,6 +323,8 @@ impl Evaluator {
             arguments: Vec::new(),
             engine: Engine::Auto,
             filesystem: None,
+            cancel_flag: None,
+            host_modules: HashMap::new(),
             modules: HashMap::new(),
             loading: Vec::new(),
             import_depth: 0,
@@ -329,6 +338,23 @@ impl Evaluator {
             this_name: Rc::from("this"),
             super_name: Rc::from("super"),
         }
+    }
+
+    /// Configures a cooperative cancellation flag checked on both engines.
+    ///
+    /// When the flag becomes `true`, execution stops with a fatal `"interrupted"` error.
+    pub fn set_cancel_flag(&mut self, flag: impl Into<CancelFlag>) {
+        self.cancel_flag = Some(flag.into());
+    }
+
+    /// Removes any configured cooperative cancellation flag.
+    pub fn clear_cancel_flag(&mut self) {
+        self.cancel_flag = None;
+    }
+
+    #[inline]
+    pub(crate) fn is_cancelled(&self) -> bool {
+        self.cancel_flag.as_ref().is_some_and(CancelFlag::is_cancelled)
     }
 
     /// Takes a scope for a call, reusing a pooled one when available.
@@ -563,6 +589,9 @@ impl Evaluator {
         if self.max_steps > 0 && self.steps > self.max_steps {
             return Err(fatal(base, "execution step limit exceeded".to_string()));
         }
+        if self.is_cancelled() {
+            return Err(fatal(base, "execution interrupted".to_string()));
+        }
         Ok(())
     }
 
@@ -576,10 +605,7 @@ impl Evaluator {
     }
 
     fn statement(&mut self, statement: &Stmt, env: &Env) -> Outcome {
-        self.steps += 1;
-        if self.max_steps > 0 && self.steps > self.max_steps {
-            return Err(fatal(statement.base(), "execution step limit exceeded".to_string()));
-        }
+        self.tick(statement.base())?;
         match statement {
             Stmt::Import { base, path, name, names } => {
                 let module = self.import_module(base, path, env)?;
@@ -837,10 +863,7 @@ fn loop_control(label: &str, result: &Flow) -> (bool, Option<Flow>) {
 
 impl Evaluator {
     fn expression(&mut self, expression: &Expr, env: &Env) -> Eval {
-        self.steps += 1;
-        if self.max_steps > 0 && self.steps > self.max_steps {
-            return Err(fatal(expression.base(), "execution step limit exceeded".to_string()));
-        }
+        self.tick(expression.base())?;
         // Identifiers and literals are the hottest nodes and cannot recurse, so
         // they skip the depth bookkeeping that guards the recursive walk.
         match expression {
@@ -3139,6 +3162,9 @@ impl Evaluator {
     }
 
     fn import_module(&mut self, base: &Base, path: &str, env: &Env) -> Result<Rc<Module>, Signal> {
+        if let Some(module) = self.host_modules.get(path) {
+            return Ok(module.clone());
+        }
         let Some(loader) = self.loader.clone() else {
             return Err(runtime(base, "imports require a module loader; use RunFile or configure Evaluator.Loader".to_string()));
         };

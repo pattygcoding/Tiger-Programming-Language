@@ -197,8 +197,10 @@ engine.execute(&program).expect("the program runs");
 ```
 
 `execute` resets the step counter and creates a fresh environment each time. An
-evaluator holds mutable execution state, so do not share one between threads, and
-there is no API for persisting Tiger bindings across separate executions.
+evaluator holds mutable execution state, so do not share one between threads. For
+persistent globals, host-defined values/functions/modules, calling Tiger functions
+from Rust, and cooperative cancellation, use `tiger_evaluator::Embedder`; see
+[Embedding Tiger in Rust](embedding.md).
 
 A program runs on the compiled engine when it lowers, and falls back to the
 tree-walking interpreter for the few constructs the compiler does not cover yet:
